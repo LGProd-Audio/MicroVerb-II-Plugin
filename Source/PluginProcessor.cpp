@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <cmath>
