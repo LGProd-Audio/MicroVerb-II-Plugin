@@ -55,16 +55,25 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            ## MicroVerb II — 16-Bit Digital Reverb (macOS & Windows)
+            ## MicroVerb II v1.0.0 — 16-Bit Digital Reverb (macOS & Windows)
 
-            Émulation logicielle du processeur de réverbération numérique **Alesis MicroVerb II (1988)** développée en C++17 / JUCE par **LGProd-Audio**.
+            Première version officielle de l'émulation logicielle du processeur de réverbération numérique **Alesis MicroVerb II (1988)**, développée en C++17 / JUCE par **LGProd-Audio**.
+
+            ### Nouveautés & Caractéristiques
+            * **Chaîne DSP 16-bit fidèle** : Préamplis d'entrée à saturation douce, sommation *Matrixed Stereo*, filtrage passe-bas à **15 kHz**, courbe *Pre-Emphasis / De-Emphasis*, horloge interne cadencée à **31,25 kHz** et quantification **16-bit linéaire** avec dither TPDF.
+            * **16 programmes ROM d'usine** :
+              * **1 – 4 (`SMALL`)** : Ambience, Ambience Wide, Small Room, Small Plate
+              * **5 – 10 (`MEDIUM`)** : Sm/Med Room 1 & 2, Medium Room, Med Plate Strong, Med/Large Room, Med Plate Soft
+              * **11 – 14 (`LARGE`)** : Low Diff Vocal, Med/Large Hall, Large Room, Endless Space
+              * **15 – 16 (`GATE`)** : Powergate, Brightgate
+            * **Ergonomie & Interface** : Façade noire grainée fidèle au matériel d'origine, LED bicolore calibrée en dBFS (`-48 dB` / `-12 dB` / `-3 dB`), changement de programme sans clic (*35 ms memory mute*), fenêtre redimensionnable (Retina / 4K / 5K), sélection directe par clic sur les chiffres `1–16` et double-clic de remise à zéro sur chaque potentiomètre.
 
             ### Installation
 
-            | Plateforme | Formats inclus | Procédure |
+            | Plateforme | Formats inclus | Procédure d'installation |
             | :--- | :--- | :--- |
-            | **macOS** *(Universal arm64/x86_64)* | `VST3`, `AU`, `Standalone` | Lancez l'installeur `.pkg` (installe automatiquement dans `/Library/Audio/Plug-Ins/` et `/Applications/`). |
-            | **Windows** *(64-bit x64)* | `VST3`, `Standalone` | Décompressez l'archive `.zip` et copiez `MicroVerb II.vst3` dans `C:\Program Files\Common Files\VST3\`. |
+            | **macOS** *(Apple Silicon & Intel, macOS 11.0+)* | `VST3`, `AU`, `Standalone` | Téléchargez et lancez **`MicroVerbII-v1.0.0-macOS-Universal.pkg`**. L'installeur place automatiquement les plugins dans `/Library/Audio/Plug-Ins/` et l'application dans `/Applications/`. |
+            | **Windows** *(64-bit `x64`, Windows 10/11)* | `VST3`, `Standalone` | Téléchargez et décompressez **`MicroVerbII-v1.0.0-Windows-x64.zip`**, puis copiez `MicroVerb II.vst3` dans `C:\Program Files\Common Files\VST3\`. |
 
             > [!NOTE]
-            > Sur **macOS**, faites un **clic droit → Ouvrir** lors de la première ouverture du `.pkg` si Gatekeeper affiche un avertissement.
+            > Sur **macOS**, si Gatekeeper affiche un avertissement lors de la première ouverture du `.pkg` (signature ad-hoc), faites un **clic droit → Ouvrir** sur le fichier `.pkg` ou autorisez-le dans **Réglages Système → Confidentialité et sécurité**.
