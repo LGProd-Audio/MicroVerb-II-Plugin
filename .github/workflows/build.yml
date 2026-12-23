@@ -1,83 +1,29 @@
-name: Build & Release MicroVerb II (Sans .pkg ni .zip)
+name: Build MicroVerb II (Windows x64 uniquement)
 
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*' ]
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    strategy:
-      matrix:
-        include:
-          - os: macos-latest
-            arch: -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET="11.0"
-            artifact: MicroVerbII-macOS-Universal
-          - os: windows-latest
-            arch: -A x64
-            artifact: MicroVerbII-Windows-x64
-
-    runs-on: ${{ matrix.os }}
+  build-windows:
+    runs-on: windows-latest
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.arch }}
+      - name: Configure CMake (Windows x64)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -A x64
 
-      - name: Build Release
+      - name: Build Release (VST3 & Standalone)
         run: cmake --build build --config Release --parallel
 
-      - name: Ad-hoc Sign macOS Bundles
-        if: runner.os == 'macOS'
-        run: |
-          codesign --force --deep --sign - "build/MicroVerbII_artefacts/Release/VST3/MicroVerb II.vst3"
-          codesign --force --deep --sign - "build/MicroVerbII_artefacts/Release/AU/MicroVerb II.component"
-          codesign --force --deep --sign - "build/MicroVerbII_artefacts/Release/Standalone/MicroVerb II.app"
-
-      - name: Upload Build Artifacts
+      - name: Upload Windows Binaries
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: MicroVerbII-Windows-x64
           path: build/MicroVerbII_artefacts/Release/
-
-  release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Create GitHub Release (Source & Notes uniquement)
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          body: |
-            ## MicroVerb II v1.0.0 — 16-Bit Digital Reverb (macOS & Windows)
-
-            Première version officielle de l'émulation logicielle du processeur de réverbération numérique **Alesis MicroVerb II (1988)**, développée en C++17 / JUCE par **LGProd-Audio**.
-
-            ### Nouveautés & Caractéristiques
-            * **Chaîne DSP 16-bit fidèle** : Préamplis d'entrée à saturation douce, sommation *Matrixed Stereo*, filtrage passe-bas à **15 kHz**, courbe *Pre-Emphasis / De-Emphasis*, horloge interne cadencée à **31,25 kHz** et quantification **16-bit linéaire** avec dither TPDF.
-            * **16 programmes ROM d'usine** :
-              * **1 – 4 (`SMALL`)** : Ambience, Ambience Wide, Small Room, Small Plate
-              * **5 – 10 (`MEDIUM`)** : Sm/Med Room 1 & 2, Medium Room, Med Plate Strong, Med/Large Room, Med Plate Soft
-              * **11 – 14 (`LARGE`)** : Low Diff Vocal, Med/Large Hall, Large Room, Endless Space
-              * **15 – 16 (`GATE`)** : Powergate, Brightgate
-            * **Ergonomie & Interface** : Façade noire grainée fidèle au matériel d'origine, LED bicolore calibrée en dBFS (`-48 dB` / `-12 dB` / `-3 dB`), changement de programme sans clic (*35 ms memory mute*), fenêtre redimensionnable (Retina / 4K / 5K), sélection directe par clic sur les chiffres `1–16` et double-clic de remise à zéro sur chaque potentiomètre.
-
-            ### Installation
-
-            | Plateforme | Formats inclus | Procédure d'installation |
-            | :--- | :--- | :--- |
-            | **macOS** *(Apple Silicon & Intel, macOS 11.0+)* | `VST3`, `AU`, `Standalone` | Téléchargez et lancez **`MicroVerbII-v1.0.0-macOS-Universal.pkg`**. L'installeur place automatiquement les plugins dans `/Library/Audio/Plug-Ins/` et l'application dans `/Applications/`. |
-            | **Windows** *(64-bit `x64`, Windows 10/11)* | `VST3`, `Standalone` | Téléchargez et décompressez **`MicroVerbII-v1.0.0-Windows-x64.zip`**, puis copiez `MicroVerb II.vst3` dans `C:\Program Files\Common Files\VST3\`. |
-
-            > [!NOTE]
-            > Sur **macOS**, si Gatekeeper affiche un avertissement lors de la première ouverture du `.pkg` (signature ad-hoc), faites un **clic droit → Ouvrir** sur le fichier `.pkg` ou autorisez-le dans **Réglages Système → Confidentialité et sécurité**.
