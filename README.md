@@ -79,3 +79,9 @@ cmake --build build --config Release --parallel
   * Validation Apple Audio Unit : `auval -v aufx Mcv2 Rdsp`
 * **Windows** :
   * Copiez `MicroVerb II.vst3` dans `C:\Program Files\Common Files\VST3\`
+
+---
+
+## Licence
+
+Ce projet est distribué sous licence **GNU General Public License v3.0 (GPL-3.0)** — voir le fichier [LICENSE](LICENSE) pour plus de détails.
