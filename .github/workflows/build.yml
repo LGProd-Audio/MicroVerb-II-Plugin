@@ -1,9 +1,13 @@
-name: Build MicroVerb II (macOS & Windows)
+name: Build & Release MicroVerb II (macOS .pkg & Windows .zip)
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -21,12 +25,66 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
       - name: Configure CMake
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.arch }}
+
       - name: Build Release
         run: cmake --build build --config Release --parallel
-      - name: Upload Artifacts
+
+      - name: Package macOS Installer (.pkg)
+        if: runner.os == 'macOS'
+        run: |
+          VERSION="${GITHUB_REF_NAME:-v1.0.0}"
+          mkdir -p pkg_work/root_vst3/Library/Audio/Plug-Ins/VST3
+          mkdir -p pkg_work/root_au/Library/Audio/Plug-Ins/Components
+          mkdir -p pkg_work/root_app/Applications
+          mkdir -p pkg_work/packages release_assets
+
+          cp -R "build/MicroVerbII_artefacts/Release/VST3/MicroVerb II.vst3" pkg_work/root_vst3/Library/Audio/Plug-Ins/VST3/
+          cp -R "build/MicroVerbII_artefacts/Release/AU/MicroVerb II.component" pkg_work/root_au/Library/Audio/Plug-Ins/Components/
+          cp -R "build/MicroVerbII_artefacts/Release/Standalone/MicroVerb II.app" pkg_work/root_app/Applications/
+
+          codesign --force --deep --sign - "pkg_work/root_vst3/Library/Audio/Plug-Ins/VST3/MicroVerb II.vst3"
+          codesign --force --deep --sign - "pkg_work/root_au/Library/Audio/Plug-Ins/Components/MicroVerb II.component"
+          codesign --force --deep --sign - "pkg_work/root_app/Applications/MicroVerb II.app"
+
+          pkgbuild --root pkg_work/root_vst3 --identifier "com.lgprodaudio.microverb2.vst3" --version "1.0.0" --install-location "/" pkg_work/packages/vst3.pkg
+          pkgbuild --root pkg_work/root_au   --identifier "com.lgprodaudio.microverb2.au"   --version "1.0.0" --install-location "/" pkg_work/packages/au.pkg
+          pkgbuild --root pkg_work/root_app  --identifier "com.lgprodaudio.microverb2.app"  --version "1.0.0" --install-location "/" pkg_work/packages/app.pkg
+
+          productbuild --package-path pkg_work/packages "release_assets/MicroVerbII-${VERSION}-macOS-Universal.pkg"
+
+      - name: Package Windows Archive (.zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $VERSION = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v1.0.0" }
+          New-Item -ItemType Directory -Force -Path release_assets | Out-Null
+          Compress-Archive -Path "build\MicroVerbII_artefacts\Release\*" -DestinationPath "release_assets\MicroVerbII-$VERSION-Windows-x64.zip"
+
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: build/MicroVerbII_artefacts/Release/
+          path: release_assets/
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body: |
+            ## MicroVerb II — Émulation 16-Bit Digital Reverb
+            * **macOS (Apple Silicon & Intel)** : Téléchargez et lancez `MicroVerbII-*-macOS-Universal.pkg` (installe automatiquement VST3, Audio Unit et l'app Standalone).
+            * **Windows (64-bit)** : Téléchargez `MicroVerbII-*-Windows-x64.zip` et copiez `MicroVerb II.vst3` dans `C:\Program Files\Common Files\VST3\`.
