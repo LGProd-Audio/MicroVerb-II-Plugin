@@ -55,6 +55,16 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            ## MicroVerb II — Émulation 16-Bit Digital Reverb
-            * **Code source complet (C++17 / JUCE)** inclus ci-dessous.
-            * **Binaires compilés (VST3 / AU / Standalone)** disponibles directement dans l'onglet **Actions** du workflow correspondant (sans archive `.pkg` ni `.zip`).
+            ## MicroVerb II — 16-Bit Digital Reverb (macOS & Windows)
+
+            Émulation logicielle du processeur de réverbération numérique **Alesis MicroVerb II (1988)** développée en C++17 / JUCE par **LGProd-Audio**.
+
+            ### Installation
+
+            | Plateforme | Formats inclus | Procédure |
+            | :--- | :--- | :--- |
+            | **macOS** *(Universal arm64/x86_64)* | `VST3`, `AU`, `Standalone` | Lancez l'installeur `.pkg` (installe automatiquement dans `/Library/Audio/Plug-Ins/` et `/Applications/`). |
+            | **Windows** *(64-bit x64)* | `VST3`, `Standalone` | Décompressez l'archive `.zip` et copiez `MicroVerb II.vst3` dans `C:\Program Files\Common Files\VST3\`. |
+
+            > [!NOTE]
+            > Sur **macOS**, faites un **clic droit → Ouvrir** lors de la première ouverture du `.pkg` si Gatekeeper affiche un avertissement.
