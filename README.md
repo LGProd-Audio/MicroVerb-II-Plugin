@@ -4,6 +4,15 @@
 
 ---
 
+## Téléchargement & Installation (v1.0.0)
+
+Les versions compilées prêtes à l'emploi pour **macOS** et **Windows** sont disponibles sur la page **[GitHub Releases](../../releases/latest)** :
+
+* **macOS (Apple Silicon & Intel)** : Téléchargez et lancez **`MicroVerbII-v1.0.0-macOS-Universal.pkg`** (installe automatiquement `VST3`, `AU` et `Standalone`).
+* **Windows (64-bit x64)** : Téléchargez **`MicroVerbII-Windows-x64.zip`**, décompressez-le et copiez **l'intégralité du dossier** `MicroVerb II.vst3` dans `C:\Program Files\Common Files\VST3\`.
+
+---
+
 ## Compilation locale rapide (Développeurs)
 
 Aucun téléchargement manuel n'est requis : CMake récupère automatiquement **JUCE 8.0.4** lors de la première configuration.
