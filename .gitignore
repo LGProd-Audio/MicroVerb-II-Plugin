@@ -1,0 +1,9 @@
+build/
+build_universal/
+build_win/
+JUCE/
+dist_mac_v1.0.0/
+*.pkg
+*.zip
+.DS_Store
+*.bak

@@ -1,0 +1,32 @@
+name: Build MicroVerb II (macOS & Windows)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            arch: -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET="11.0"
+            artifact: MicroVerbII-macOS-Universal
+          - os: windows-latest
+            arch: -A x64
+            artifact: MicroVerbII-Windows-x64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.arch }}
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: build/MicroVerbII_artefacts/Release/
