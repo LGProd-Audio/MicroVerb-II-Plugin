@@ -9,11 +9,11 @@
 
 ---
 
-## Téléchargement & Installation (v1.0.0)
+## Téléchargement & Installation (v1.1.0)
 
 Les versions compilées prêtes à l'emploi pour **macOS** et **Windows** sont disponibles sur la page **[GitHub Releases](../../releases/latest)** :
 
-* **macOS (Apple Silicon & Intel)** : Téléchargez et lancez **`MicroVerbII-v1.0.0-macOS-Universal.pkg`** (installe automatiquement `VST3`, `AU` et `Standalone`).
+* **macOS (Apple Silicon & Intel)** : Téléchargez et lancez **`MicroVerbII-v1.1.0-macOS-Universal.pkg`** (installe automatiquement `VST3`, `AU` et `Standalone`).
 * **Windows (64-bit x64)** : Téléchargez **`MicroVerbII-Windows-x64.zip`**, décompressez-le et copiez **l'intégralité du dossier** `MicroVerb II.vst3` dans `C:\Program Files\Common Files\VST3\`.
 
 ---

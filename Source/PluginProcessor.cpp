@@ -1,8 +1,8 @@
-#include <initializer_list>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <cmath>
 #include <algorithm>
+#include <initializer_list>
 
 MicroVerbIIProcessor::MicroVerbIIProcessor()
     : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true)
@@ -26,6 +26,7 @@ void MicroVerbIIProcessor::clearReverbMemory()
     preDelayL.clear(); preDelayR.clear();
     for (size_t i = 0; i < 3; ++i) { allPassL[i].clear(); allPassR[i].clear(); }
     for (size_t i = 0; i < 4; ++i) { combL[i].clear(); combR[i].clear(); combFilterStateL[i] = combFilterStateR[i] = 0.0f; }
+    tankCrossL = tankCrossR = 0.0f;
     gateEnvelope = 0.0f; gateHoldCounter = 0;
 }
 
@@ -37,22 +38,17 @@ void MicroVerbIIProcessor::prepareToPlay (double sampleRate, int)
     inputAntiAliasFilter.coefficients = lpCoeffs;
     outputReconstructFilterL.coefficients = lpCoeffs;
     outputReconstructFilterR.coefficients = lpCoeffs;
-    inputAntiAliasFilter.reset();
-    outputReconstructFilterL.reset();
-    outputReconstructFilterR.reset();
+    inputAntiAliasFilter.reset(); outputReconstructFilterL.reset(); outputReconstructFilterR.reset();
 
-    // Courbe Pre-Emphasis / De-Emphasis (+/- 3 dB à 6.5 kHz) typique des convertisseurs 16-bit Alesis
+    dcBlocker.coefficients = juce::dsp::IIR::Coefficients<float>::makeHighPass (sampleRate, 15.0f, 0.707f);
+    dcBlocker.reset();
+
     preEmphasisFilter.coefficients = juce::dsp::IIR::Coefficients<float>::makeHighShelf (sampleRate, 6500.0f, 0.707f, 1.41f);
     auto deCoeffs = juce::dsp::IIR::Coefficients<float>::makeHighShelf (sampleRate, 6500.0f, 0.707f, 1.0f / 1.41f);
-    deEmphasisFilterL.coefficients = deCoeffs;
-    deEmphasisFilterR.coefficients = deCoeffs;
-    preEmphasisFilter.reset();
-    deEmphasisFilterL.reset();
-    deEmphasisFilterR.reset();
+    deEmphasisFilterL.coefficients = deCoeffs; deEmphasisFilterR.coefficients = deCoeffs;
+    preEmphasisFilter.reset(); deEmphasisFilterL.reset(); deEmphasisFilterR.reset();
 
-    clockPhase = 0.0;
-    heldWetL = heldWetR = heldAdcIn = 0.0f;
-
+    clockPhase = 0.0; lfoPhase = 0.0; heldAdcIn = 0.0f;
     preDelayL.resize ((int) (sampleRate * 0.5)); preDelayR.resize ((int) (sampleRate * 0.5));
     for (size_t i = 0; i < 3; ++i) { allPassL[i].resize ((int) (sampleRate * 0.1)); allPassR[i].resize ((int) (sampleRate * 0.1)); }
     for (size_t i = 0; i < 4; ++i) { combL[i].resize ((int) (sampleRate * 0.3)); combR[i].resize ((int) (sampleRate * 0.3)); }
@@ -92,18 +88,15 @@ void MicroVerbIIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     smoothMix.setTargetValue        (apvts.getRawParameterValue ("mix")->load());
 
     const int requestedProg = juce::jlimit (0, 15, (int) apvts.getRawParameterValue ("program")->load());
-    if (requestedProg != pendingProgram)
-    {
-        pendingProgram = requestedProg;
-        muteSamplesRemaining = (int) (0.035 * currentSampleRate);
-    }
+    if (requestedProg != pendingProgram) { pendingProgram = requestedProg; muteSamplesRemaining = (int) (0.035 * currentSampleRate); }
 
     const double sr = currentSampleRate / 44100.0;
-    const int apL[3] = { (int)(142*sr), (int)(211*sr), (int)(313*sr) };
-    const int apR[3] = { (int)(163*sr), (int)(233*sr), (int)(337*sr) };
+    const float apL[3] = { (float)(142*sr), (float)(211*sr), (float)(313*sr) };
+    const float apR[3] = { (float)(163*sr), (float)(233*sr), (float)(337*sr) };
     const float gateAttackCoeff  = 1.0f - std::exp (-1.0f / (0.001f * (float) currentSampleRate));
     const float gateReleaseCoeff = std::exp (-1.0f / (0.0045f * (float) currentSampleRate));
     const float fadeStep = 1.0f / std::max (1.0f, 0.008f * (float) currentSampleRate);
+    const double lfoInc = (2.0 * juce::MathConstants<double>::pi * 0.78) / currentSampleRate;
 
     auto* L = buffer.getWritePointer (0);
     auto* R = (buffer.getNumChannels() > 1) ? buffer.getWritePointer (1) : L;
@@ -111,18 +104,11 @@ void MicroVerbIIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
 
     for (int i = 0; i < numSamples; ++i)
     {
-        if (muteSamplesRemaining > 0)
-        {
+        if (muteSamplesRemaining > 0) {
             --muteSamplesRemaining;
             programFadeGain = std::max (0.0f, programFadeGain - fadeStep);
-            if (muteSamplesRemaining == 0 && activeProgram != pendingProgram)
-            {
-                activeProgram = pendingProgram;
-                clearReverbMemory();
-            }
-        }
-        else if (programFadeGain < 1.0f)
-        {
+            if (muteSamplesRemaining == 0 && activeProgram != pendingProgram) { activeProgram = pendingProgram; clearReverbMemory(); }
+        } else if (programFadeGain < 1.0f) {
             programFadeGain = std::min (1.0f, programFadeGain + fadeStep);
         }
 
@@ -134,34 +120,42 @@ void MicroVerbIIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         const float damp = std::exp (-2.0f * juce::MathConstants<float>::pi * preset.dampingFreq / (float) currentSampleRate);
         const int gateHold = (int) (preset.gateTimeMs * 0.001 * currentSampleRate);
 
-        const float inGain  = smoothInputGain.getNextValue();
-        const float outGain = smoothOutputGain.getNextValue();
-        const float mix     = smoothMix.getNextValue();
-
+        const float inGain = smoothInputGain.getNextValue(), outGain = smoothOutputGain.getNextValue(), mix = smoothMix.getNextValue();
         float dryL = L[i], dryR = (numIn > 1) ? R[i] : dryL;
         float drvL = dryL * inGain, drvR = dryR * inGain;
         peak = std::max ({ peak, std::abs (drvL), std::abs (drvR) });
 
         float monoSum = (numIn > 1) ? (0.5f * (drvL + drvR)) : drvL;
-        float preEmph = preEmphasisFilter.processSample (inputAntiAliasFilter.processSample (std::tanh (monoSum)));
+        float asymDrive = std::tanh (monoSum + 0.08f) - 0.0798f;
+        float preEmph = preEmphasisFilter.processSample (inputAntiAliasFilter.processSample (dcBlocker.processSample (asymDrive)));
 
-        // Émulation d'horloge interne Alesis 31.25 kHz (Zero-Order Hold)
         clockPhase += 31250.0 / currentSampleRate;
-        if (clockPhase >= 1.0)
-        {
-            clockPhase -= 1.0;
-            heldAdcIn = quantize16Bit (preEmph);
-        }
-        float adcIn = heldAdcIn;
+        if (clockPhase >= 1.0) { clockPhase -= 1.0; heldAdcIn = quantize16Bit (preEmph); }
 
-        preDelayL.push (adcIn); preDelayR.push (adcIn);
-        float dL = preDelayL.read (pdL), dR = preDelayR.read (pdR);
+        preDelayL.push (heldAdcIn); preDelayR.push (heldAdcIn);
+
+        lfoPhase += lfoInc;
+        if (lfoPhase > juce::MathConstants<double>::twoPi) lfoPhase -= juce::MathConstants<double>::twoPi;
+        const float modL = (float) std::sin (lfoPhase) * preset.modDepth * (float) sr;
+        const float modR = (float) std::cos (lfoPhase) * preset.modDepth * (float) sr;
+
+        float dL = preDelayL.read (pdL) + tankCrossR * 0.18f;
+        float dR = preDelayR.read (pdR) + tankCrossL * 0.18f;
 
         const float diffGain = preset.diffusion;
         for (size_t a = 0; a < 3; ++a)
         {
-            float oL = allPassL[a].read (apL[a]), iL = dL + oL * diffGain; allPassL[a].push (iL); dL = oL - iL * diffGain;
-            float oR = allPassR[a].read (apR[a]), iR = dR + oR * diffGain; allPassR[a].push (iR); dR = oR - iR * diffGain;
+            float lenL = apL[a] + (a == 1 ? modL : 0.0f);
+            float oL = allPassL[a].readLinear (lenL);
+            float iL = dL + oL * diffGain;
+            allPassL[a].push (iL);
+            dL = oL - iL * diffGain;
+
+            float lenR = apR[a] + (a == 1 ? modR : 0.0f);
+            float oR = allPassR[a].readLinear (lenR);
+            float iR = dR + oR * diffGain;
+            allPassR[a].push (iR);
+            dR = oR - iR * diffGain;
         }
 
         float wetL = 0.0f, wetR = 0.0f;
@@ -174,21 +168,18 @@ void MicroVerbIIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         }
         wetL *= 0.25f * programFadeGain;
         wetR *= 0.25f * programFadeGain;
+        tankCrossL = wetL; tankCrossR = wetR;
 
-        if (preset.isGated)
-        {
+        if (preset.isGated) {
             if (std::abs (monoSum) > 0.02f) gateHoldCounter = gateHold;
-            if (gateHoldCounter > 0) {
-                --gateHoldCounter;
-                gateEnvelope += gateAttackCoeff * (1.0f - gateEnvelope);
-            } else {
-                gateEnvelope *= gateReleaseCoeff;
-            }
+            if (gateHoldCounter > 0) { --gateHoldCounter; gateEnvelope += gateAttackCoeff * (1.0f - gateEnvelope); }
+            else { gateEnvelope *= gateReleaseCoeff; }
             wetL *= gateEnvelope; wetR *= gateEnvelope;
         }
 
         wetL = deEmphasisFilterL.processSample (outputReconstructFilterL.processSample (quantize16Bit (wetL)));
         wetR = deEmphasisFilterR.processSample (outputReconstructFilterR.processSample (quantize16Bit (wetR)));
+
         L[i] = ((dryL * (1.0f - mix)) + (wetL * mix)) * outGain;
         if (buffer.getNumChannels() > 1)
             R[i] = ((dryR * (1.0f - mix)) + (wetR * mix)) * outGain;
@@ -214,3 +205,4 @@ void MicroVerbIIProcessor::setStateInformation (const void* data, int size)
 
 juce::AudioProcessorEditor* MicroVerbIIProcessor::createEditor() { return new MicroVerbIIEditor (*this); }
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MicroVerbIIProcessor(); }
+
