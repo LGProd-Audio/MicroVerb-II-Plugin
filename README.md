@@ -1,5 +1,10 @@
 # MicroVerb II — 16-Bit Digital Reverb (VST3 / AU / Standalone)
 
+<p align="center">
+  <img src="Resources/screenshot.png" alt="Interface graphique MicroVerb II" width="760">
+</p>
+
+
 Émulation logicielle fidèle du processeur de réverbération numérique **Alesis MicroVerb II (1988)** développée en C++17 avec le framework **JUCE**.
 
 ---
