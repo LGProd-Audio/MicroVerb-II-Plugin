@@ -59,3 +59,8 @@ PUBLIC
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
+if(MSVC)
+    target_compile_options(MicroVerbII PRIVATE /O2 /fp:fast)
+else()
+    target_compile_options(MicroVerbII PRIVATE -O3)
+endif()

@@ -68,7 +68,10 @@ void MicroVerbIIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
 {
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
+    if (numSamples <= 0) return;
+
     const int numIn = getTotalNumInputChannels();
+    const bool isStereoOut = (buffer.getNumChannels() > 1);
 
     smoothInputGain.setTargetValue  (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("input")->load()));
     smoothOutputGain.setTargetValue (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()));
@@ -77,20 +80,44 @@ void MicroVerbIIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     const int requestedProg = juce::jlimit (0, 15, (int) apvts.getRawParameterValue ("program")->load());
     if (requestedProg != pendingProgram) { pendingProgram = requestedProg; muteSamplesRemaining = (int) (0.035 * currentSampleRate); }
 
-    // Vitesse de balayage (slew-rate) calibrée pour ampli-op TL074/NE5532 (~9 V/us)
     const float maxSlewPerSample = (float) (220000.0 / currentSampleRate);
     const float fadeStep = 1.0f / std::max (1.0f, 0.008f * (float) currentSampleRate);
+    const double clockInc = 31250.0 / currentSampleRate;
 
-    // Offsets fixes des blocs dans la SRAM 32 Ko (16 384 mots de 16 bits)
     constexpr uint16_t basePreDelay = 0;
     constexpr uint16_t baseApL[3]   = { 2048, 2304, 2688 };
     constexpr uint16_t baseApR[3]   = { 3072, 3328, 3712 };
     constexpr uint16_t baseCombL[4] = { 4096, 5632, 7168, 8704 };
     constexpr uint16_t baseCombR[4] = { 10240, 11776, 13312, 14848 };
     constexpr uint16_t baseCombLens[4] = { 1103, 1147, 1057, 1009 };
+    constexpr uint16_t apLensL[3] = { 101, 149, 223 };
+    constexpr uint16_t apLensR[3] = { 113, 167, 239 };
+
+    uint16_t pdOffsetL = 0, pdOffsetR = 0, combLenL[4] {}, combLenR[4] {}, gateSamples31k = 0;
+    int32_t oneMinusDamp = 0, dampQ15 = 0, feedbackQ15 = 0, diffQ15 = 0;
+    uint8_t modShift = 1;
+    bool isGated = false;
+
+    auto updateCachedRom = [&] (int progIdx) {
+        const auto& rom = romTable[(size_t) progIdx];
+        pdOffsetL = rom.preDelayBase;
+        pdOffsetR = (uint16_t) (rom.preDelayBase + 203);
+        dampQ15 = rom.dampQ15;
+        oneMinusDamp = 32767 - dampQ15;
+        feedbackQ15 = rom.feedbackQ15;
+        diffQ15 = rom.diffQ15;
+        modShift = rom.modShift;
+        isGated = rom.isGated;
+        gateSamples31k = rom.gateSamples31k;
+        for (int c = 0; c < 4; ++c) {
+            combLenL[c] = (uint16_t) (((uint32_t) baseCombLens[c] * rom.combScaleQ12) >> 12);
+            combLenR[c] = (uint16_t) (combLenL[c] + 29 + c * 7);
+        }
+    };
+    updateCachedRom (activeProgram);
 
     auto* L = buffer.getWritePointer (0);
-    auto* R = (buffer.getNumChannels() > 1) ? buffer.getWritePointer (1) : L;
+    auto* R = isStereoOut ? buffer.getWritePointer (1) : L;
     float peak = 0.0f;
 
     for (int i = 0; i < numSamples; ++i)
@@ -98,76 +125,68 @@ void MicroVerbIIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         if (muteSamplesRemaining > 0) {
             --muteSamplesRemaining;
             programFadeGain = std::max (0.0f, programFadeGain - fadeStep);
-            if (muteSamplesRemaining == 0 && activeProgram != pendingProgram) { activeProgram = pendingProgram; asic.clear(); }
+            if (muteSamplesRemaining == 0 && activeProgram != pendingProgram) {
+                activeProgram = pendingProgram;
+                asic.clear();
+                updateCachedRom (activeProgram);
+            }
         } else if (programFadeGain < 1.0f) {
             programFadeGain = std::min (1.0f, programFadeGain + fadeStep);
         }
 
-        const auto& rom = romTable[(size_t) activeProgram];
-        const float inGain = smoothInputGain.getNextValue(), outGain = smoothOutputGain.getNextValue(), mix = smoothMix.getNextValue();
+        const float inGain = smoothInputGain.getNextValue();
+        const float outGain = smoothOutputGain.getNextValue();
+        const float mix = smoothMix.getNextValue();
 
-        float dryL = L[i], dryR = (numIn > 1) ? R[i] : dryL;
+        const float dryL = L[i];
+        const float dryR = (numIn > 1) ? R[i] : dryL;
 
-        // 1. Étages analogiques d'entrée (Op-Amp TL074 + Slew-Rate)
-        float drvL = inputOpAmpL.process (dryL * inGain, maxSlewPerSample);
-        float drvR = inputOpAmpR.process (dryR * inGain, maxSlewPerSample);
+        const float drvL = inputOpAmpL.process (dryL * inGain, maxSlewPerSample);
+        const float drvR = (numIn > 1) ? inputOpAmpR.process (dryR * inGain, maxSlewPerSample) : drvL;
         peak = std::max ({ peak, std::abs (drvL), std::abs (drvR) });
 
-        // 2. Matrice mono + Couplage AC + Filtre Sallen-Key ordre 3 + Pre-Emphasis
-        float monoSum = (numIn > 1) ? (0.5f * (drvL + drvR)) : drvL;
-        float condIn = preEmphasisFilter.processSample (antiAliasFilter.process (dcCouplingHPF.processSample (monoSum)));
+        const float monoSum = (numIn > 1) ? (0.5f * (drvL + drvR)) : drvL;
+        const float condIn = preEmphasisFilter.processSample (antiAliasFilter.process (dcCouplingHPF.processSample (monoSum)));
 
-        // 3. Cycle d'horloge ASIC Alesis à 31 250 Hz (16-bit entier signé)
-        clockPhase += 31250.0 / currentSampleRate;
+        clockPhase += clockInc;
         if (clockPhase >= 1.0)
         {
             clockPhase -= 1.0;
 
-            // Conversion ADC 16-bit linéaire signée (-32768..32767)
-            int32_t adcSample = (int32_t) std::round (juce::jlimit (-1.0f, 1.0f, condIn) * 32767.0f);
+            const int32_t adcSample = (int32_t) std::lrintf (juce::jlimit (-1.0f, 1.0f, condIn) * 32767.0f);
 
-            // Écriture dans la zone Pré-Délai de la SRAM
             asic.writeSram (basePreDelay, adcSample);
-            int32_t dL = asic.readSram (basePreDelay, rom.preDelayBase) + ((asic.crossR * 5898) >> 15);
-            int32_t dR = asic.readSram (basePreDelay, (uint16_t) (rom.preDelayBase + 203)) + ((asic.crossL * 5898) >> 15);
+            int32_t dL = asic.readSram (basePreDelay, pdOffsetL) + ((asic.crossR * 5898) >> 15);
+            int32_t dR = asic.readSram (basePreDelay, pdOffsetR) + ((asic.crossL * 5898) >> 15);
 
-            // LFO triangulaire matériel 24-bit interne à l'ASIC (~0.75 Hz)
             asic.lfoAcc += 103079;
-            int16_t tri = (int16_t) ((asic.lfoAcc >> 16) ^ ((asic.lfoAcc & 0x80000000u) ? 0xFFFF : 0));
-            uint16_t modOffset = (uint16_t) ((std::abs ((int) tri) >> (15 - rom.modShift)));
+            const int16_t tri = (int16_t) ((asic.lfoAcc >> 16) ^ ((asic.lfoAcc & 0x80000000u) ? 0xFFFF : 0));
+            const uint16_t modOffset = (uint16_t) (std::abs ((int) tri) >> (15 - modShift));
 
-            // 3 diffuseurs All-Pass en arithmétique entière Q15
-            const uint16_t apLensL[3] = { 101, 149, 223 };
-            const uint16_t apLensR[3] = { 113, 167, 239 };
             for (int a = 0; a < 3; ++a)
             {
-                int32_t oL = asic.readSram (baseApL[a], (uint16_t) (apLensL[a] + (a == 1 ? modOffset : 0)));
-                int32_t iL = dL + ((oL * rom.diffQ15) >> 15);
+                const int32_t oL = asic.readSram (baseApL[a], (uint16_t) (apLensL[a] + (a == 1 ? modOffset : 0)));
+                const int32_t iL = dL + ((oL * diffQ15) >> 15);
                 asic.writeSram (baseApL[a], iL);
-                dL = oL - ((iL * rom.diffQ15) >> 15);
+                dL = oL - ((iL * diffQ15) >> 15);
 
-                int32_t oR = asic.readSram (baseApR[a], (uint16_t) (apLensR[a] + (a == 2 ? modOffset : 0)));
-                int32_t iR = dR + ((oR * rom.diffQ15) >> 15);
+                const int32_t oR = asic.readSram (baseApR[a], (uint16_t) (apLensR[a] + (a == 2 ? modOffset : 0)));
+                const int32_t iR = dR + ((oR * diffQ15) >> 15);
                 asic.writeSram (baseApR[a], iR);
-                dR = oR - ((iR * rom.diffQ15) >> 15);
+                dR = oR - ((iR * diffQ15) >> 15);
             }
 
-            // 4 résonateurs Comb parallèles en virgule fixe Q15 dans la SRAM
             int32_t accL = 0, accR = 0;
-            const int32_t oneMinusDamp = 32767 - rom.dampQ15;
             for (int c = 0; c < 4; ++c)
             {
-                uint16_t lenL = (uint16_t) (((uint32_t) baseCombLens[c] * rom.combScaleQ12) >> 12);
-                uint16_t lenR = (uint16_t) (lenL + 29 + c * 7);
-
-                int32_t oL = asic.readSram (baseCombL[c], lenL);
-                asic.dampStateL[c] = (oL * oneMinusDamp + asic.dampStateL[c] * rom.dampQ15) >> 15;
-                asic.writeSram (baseCombL[c], dL + ((asic.dampStateL[c] * rom.feedbackQ15) >> 15));
+                const int32_t oL = asic.readSram (baseCombL[c], combLenL[c]);
+                asic.dampStateL[c] = (oL * oneMinusDamp + asic.dampStateL[c] * dampQ15) >> 15;
+                asic.writeSram (baseCombL[c], dL + ((asic.dampStateL[c] * feedbackQ15) >> 15));
                 accL += oL;
 
-                int32_t oR = asic.readSram (baseCombR[c], lenR);
-                asic.dampStateR[c] = (oR * oneMinusDamp + asic.dampStateR[c] * rom.dampQ15) >> 15;
-                asic.writeSram (baseCombR[c], dR + ((asic.dampStateR[c] * rom.feedbackQ15) >> 15));
+                const int32_t oR = asic.readSram (baseCombR[c], combLenR[c]);
+                asic.dampStateR[c] = (oR * oneMinusDamp + asic.dampStateR[c] * dampQ15) >> 15;
+                asic.writeSram (baseCombR[c], dR + ((asic.dampStateR[c] * feedbackQ15) >> 15));
                 accR += oR;
             }
 
@@ -176,30 +195,25 @@ void MicroVerbIIProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
             asic.crossL = accL;
             asic.crossR = accR;
 
-            // Porte numérique matérielle (Gate 1 / Gate 2)
-            if (rom.isGated)
+            if (isGated)
             {
-                if (std::abs (adcSample) > 655) gateCounter31k = rom.gateSamples31k;
+                if (std::abs (adcSample) > 655) gateCounter31k = gateSamples31k;
                 if (gateCounter31k > 0) { --gateCounter31k; gateEnvQ15 += (32767 - gateEnvQ15) >> 4; }
                 else                    { gateEnvQ15 -= (gateEnvQ15 >> 7); }
                 accL = (accL * gateEnvQ15) >> 15;
                 accR = (accR * gateEnvQ15) >> 15;
             }
 
-            // Incrément du compteur d'adresse SRAM 14-bit (0..16383)
             asic.addrPtr = (asic.addrPtr + 1) & 0x3FFF;
-
-            // Sortie DAC 16-bit
-            heldDacL = (float) AlesisAsicCore::sat16 (accL) / 32768.0f;
-            heldDacR = (float) AlesisAsicCore::sat16 (accR) / 32768.0f;
+            heldDacL = (float) AlesisAsicCore::sat16 (accL) * (1.0f / 32768.0f);
+            heldDacR = (float) AlesisAsicCore::sat16 (accR) * (1.0f / 32768.0f);
         }
 
-        // 4. Reconstruction analogique Sallen-Key ordre 3 + De-Emphasis + Op-Amp de sortie
-        float wetL = outputOpAmpL.process (deEmphasisFilterL.processSample (reconstructFilterL.process (heldDacL * programFadeGain)), maxSlewPerSample);
-        float wetR = outputOpAmpR.process (deEmphasisFilterR.processSample (reconstructFilterR.process (heldDacR * programFadeGain)), maxSlewPerSample);
+        const float wetL = outputOpAmpL.process (deEmphasisFilterL.processSample (reconstructFilterL.process (heldDacL * programFadeGain)), maxSlewPerSample);
+        const float wetR = outputOpAmpR.process (deEmphasisFilterR.processSample (reconstructFilterR.process (heldDacR * programFadeGain)), maxSlewPerSample);
 
         L[i] = ((dryL * (1.0f - mix)) + (wetL * mix)) * outGain;
-        if (buffer.getNumChannels() > 1)
+        if (isStereoOut)
             R[i] = ((dryR * (1.0f - mix)) + (wetR * mix)) * outGain;
     }
     currentInputPeak.store (peak);
